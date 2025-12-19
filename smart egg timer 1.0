@@ -1,0 +1,54 @@
+import time
+
+# --- EINFÜHRUNG ---
+print("🥚 Willkommen zum Smart Egg Timer!")
+print("Finde heraus, wie lange dein perfektes Ei braucht.\n")
+
+# --- EINGABEN ---
+konsistenz = input("Wie magst du dein Ei? (weich / mittel / hart): ").strip().lower()
+groesse = input("Welche Größe hat dein Ei? (S / M / L): ").strip().upper()
+temperatur = input("Kam das Ei aus dem Kühlschrank oder Raumtemperatur? (kalt / warm): ").strip().lower()
+hoehe = int(input("Wie hoch liegt dein Ort über dem Meeresspiegel (in Metern)? "))
+
+# --- BASISZEITEN (in Minuten) ---
+kochzeiten = {
+    "weich": {"S": 4, "M": 5, "L": 6},
+    "mittel": {"S": 6, "M": 7, "L": 8},
+    "hart": {"S": 9, "M": 10, "L": 11}
+}
+
+# --- TEMPERATUR-ANPASSUNG ---
+if temperatur == "kalt":
+    temp_faktor = 1.1  # +10% Zeit
+else:
+    temp_faktor = 1.0  # normal
+
+# --- HÖHEN-ANPASSUNG ---
+if hoehe > 1000:
+    hoehen_faktor = 1.05  # +5% pro 1000m
+else:
+    hoehen_faktor = 1.0
+
+# --- GESAMTZEIT BERECHNUNG ---
+try:
+    basiszeit = kochzeiten[konsistenz][groesse]
+    gesamtzeit = basiszeit * temp_faktor * hoehen_faktor
+    minuten = int(gesamtzeit)
+    sekunden = int((gesamtzeit - minuten) * 60)
+
+    print(f"\n⏳ Dein perfektes Ei braucht ca. {minuten} Minuten und {sekunden} Sekunden.\n")
+
+    start = input("Starte den Timer? (ja/nein): ").strip().lower()
+    if start == "ja":
+        print("Timer läuft...")
+        for i in range(int(gesamtzeit * 60), 0, -1):
+            minutes, seconds = divmod(i, 60)
+            time.sleep(1)
+            print(f"\rVerbleibende Zeit: {minutes:02d}:{seconds:02d}", end="")
+        print("\n\n🥳 Fertig! Dein Ei ist perfekt gekocht!")
+
+    else:
+        print("Timer wurde nicht gestartet.")
+
+except KeyError:
+    print("⚠️ Bitte überprüfe deine Eingabe – etwas war ungültig.")

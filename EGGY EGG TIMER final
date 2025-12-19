@@ -1,0 +1,569 @@
+import pygame
+import sys
+import random
+import math
+
+# --- BASISZEITEN ---
+kochzeiten = {
+    "Soft boiled": {"S": 4, "M": 5, "L": 6},
+    "Medium boiled": {"S": 6, "M": 7, "L": 8},
+    "Hard boiled": {"S": 9, "M": 10, "L": 11}
+}
+
+# Temperaturfaktor Mapping
+temp_faktoren = {
+    "Fridge temperature": 1.1,  # +10% Zeit
+    "Room temperature": 1.0     # normal
+}
+
+pygame.init()
+
+# ---------------------------------------------------------
+# AUDIO INIT
+# ---------------------------------------------------------
+pygame.mixer.init()  # nur einmal aufrufen
+
+# Hintergrundmusik
+try:
+    pygame.mixer.music.load("background.mp3")
+    pygame.mixer.music.set_volume(0.3)
+    pygame.mixer.music.play(-1)
+except Exception as e:
+    print("Fehler beim Laden der Hintergrundmusik:", e)
+
+def load_sound(path):
+    try:
+        return pygame.mixer.Sound(path)
+    except Exception as e:
+        print(f"Fehler beim Laden von {path}: {e}")
+        return None
+
+# Feste Channels
+CLICK_CHANNEL = pygame.mixer.Channel(1)
+TICK_CHANNEL = pygame.mixer.Channel(2)
+DONE_CHANNEL = pygame.mixer.Channel(3)
+SELECT_CHANNEL = pygame.mixer.Channel(4)
+
+# Sounds laden
+click_sound = load_sound("click.mp3")
+tick_sound = load_sound("tick.mp3")
+done_sound = load_sound("done.mp3")
+mouse_click_sound = load_sound("mouse-click.mp3")
+
+# Lautstärke anpassen
+if click_sound: click_sound.set_volume(0.1)
+if tick_sound: tick_sound.set_volume(0.45)
+if done_sound: done_sound.set_volume(0.3)
+if mouse_click_sound: mouse_click_sound.set_volume(0.2)
+
+# ---------------------------------------------------------
+# SETUP DISPLAY
+# ---------------------------------------------------------
+WIDTH, HEIGHT = 520, 720
+screen = pygame.display.set_mode((WIDTH, HEIGHT))
+pygame.display.set_caption("⏲️ EGGY – Your Timer for Perfect Eggs!")
+
+clock = pygame.time.Clock()
+
+# ---------------------------------------------------------
+# COLORS
+# ---------------------------------------------------------
+BG = (248, 237, 231)
+CARD = (255, 255, 255)
+PRIMARY = (231, 169, 133)
+TEXT = (47, 47, 47)
+LIGHT_TEXT = (90, 90, 90)
+
+# ---------------------------------------------------------
+# SCHRIFTARTEN
+# ---------------------------------------------------------
+def font(size, bold=False):
+    return pygame.font.SysFont("Helvetica", size, bold)
+
+# ---------------------------------------------------------
+# LOAD ASSETS
+# ---------------------------------------------------------
+try:
+    egg_img = pygame.image.load("egg.png")
+    egg_img = pygame.transform.smoothscale(egg_img, (200, 200))
+except Exception:
+    egg_img = None  # Falls kein Bild da ist
+
+# ---------------------------------------------------------
+# UTILITY: DRAW ROUNDED RECT
+# ---------------------------------------------------------
+def draw_round_rect(surface, color, rect, radius=12):
+    pygame.draw.rect(surface, color, rect, border_radius=radius)
+
+# ---------------------------------------------------------
+# CONFETTI PARTIKELSYSTEM (FÜR DONE SCREEN)
+# ---------------------------------------------------------
+confetti = []
+confetti_active = False
+
+class Confetti:
+    def __init__(self, x=None, y=None):
+        self.x = WIDTH//2 if x is None else x
+        self.y = 220 if y is None else y  # Start etwas unter dem header
+        self.vx = random.uniform(-4, 4)
+        self.vy = random.uniform(-8, -3)
+        self.size = random.randint(3, 7)
+        self.life = random.randint(50, 140)
+        self.color = (
+            random.randint(50, 255),
+            random.randint(50, 255),
+            random.randint(50, 255)
+        )
+        self.rotation = random.uniform(-0.2, 0.2)
+        self.angle = random.uniform(0, math.pi*2)
+
+    def update(self):
+        self.vy += 0.25  # Gravitation
+        self.x += self.vx
+        self.y += self.vy
+        self.angle += self.rotation
+        self.life -= 1
+
+    def draw(self, surf):
+        # einfache Rechteck-Teilchen mit Rotation-Simulation (kein echter Rotations-Transform nötig)
+        rect = pygame.Rect(int(self.x), int(self.y), self.size, self.size)
+        pygame.draw.rect(surf, self.color, rect)
+
+
+def spawn_confetti(n=120):
+    global confetti, confetti_active
+    confetti = [Confetti(WIDTH//2 + random.randint(-80, 80), 140 + random.randint(-40, 40)) for _ in range(n)]
+    confetti_active = True
+
+# ---------------------------------------------------------
+# BUTTON (HOVER-EFFEKT + CLICK-SOUND)
+# ---------------------------------------------------------
+class Button:
+    def __init__(self, text, rect, onclick):
+        self.text = text
+        self.rect = pygame.Rect(rect)
+        self.onclick = onclick
+
+    def draw(self, surf):
+        mouse_pos = pygame.mouse.get_pos()
+        hovered = self.rect.collidepoint(mouse_pos)
+        # Hover color: etwas aufgehellt
+        if hovered:
+            color = (min(PRIMARY[0] + 20, 255),
+                     min(PRIMARY[1] + 20, 255),
+                     min(PRIMARY[2] + 20, 255))
+            # leichter "Lift"-Effekt: zeichne ein kleineres, heller inneres Rechteck
+            draw_round_rect(surf, color, self.rect.inflate(4, 4), 22)
+        else:
+            color = PRIMARY
+        draw_round_rect(surf, color, self.rect, 20)
+
+        txt = font(20, True).render(self.text, True, (255, 255, 255))
+        surf.blit(txt, (self.rect.centerx - txt.get_width()/2,
+                        self.rect.centery - txt.get_height()/2))
+
+    def handle(self, event):
+        # Nur auf Klick reagieren
+        if event.type == pygame.MOUSEBUTTONDOWN:
+            if self.rect.collidepoint(event.pos):
+                if click_sound:
+                    try:
+                        CLICK_CHANNEL.play(click_sound)
+                    except Exception:
+                        pass
+                self.onclick()
+
+# ---------------------------------------------------------
+# SCREEN MANAGER
+# ---------------------------------------------------------
+current_screen = "start"
+
+def go(screen_name):
+    global current_screen, fade_alpha
+    current_screen = screen_name
+    fade_alpha = 255  # falls du fade nutzen möchtest (optional)
+
+# ---------------------------------------------------------
+# START SCREEN FUNKTIONEN
+# ---------------------------------------------------------
+def screen_start():
+    screen.fill(BG)
+
+    # Ei-Bild
+    if egg_img:
+        screen.blit(egg_img, (WIDTH//2 - 100, 80))
+
+    # Titel
+    title = font(38, True).render("Cook your eggs", True, TEXT)
+    subtitle = font(30).render("the perfect way!", True, LIGHT_TEXT)
+    screen.blit(title, (WIDTH//2 - title.get_width()/2, 360))
+    screen.blit(subtitle, (WIDTH//2 - subtitle.get_width()/2, 410))
+
+    start_button.draw(screen)
+
+# ---------------------------------------------------------
+# SCREEN EINSTELLUNGEN
+# ---------------------------------------------------------
+# Auswahlvariablen
+selected_temp = "Room temperature"
+selected_size = "S"
+selected_type = "Soft boiled"
+
+#Liste für Auswahlmöglichkeiten
+temperatures = ["Fridge temperature", "Room temperature"]
+sizes = ["S", "M", "L"]
+types = ["Soft boiled", "Medium boiled", "Hard boiled"]
+
+def selectable_text(text, x, y, selected):
+    color = PRIMARY if selected else LIGHT_TEXT
+    t = font(20).render(text, True, color)
+    screen.blit(t, (x, y))
+    return pygame.Rect(x, y, t.get_width(), t.get_height())
+
+def card_title(text, x, y):
+    t = font(24, True).render(text, True, TEXT)
+    screen.blit(t, (x, y))
+
+def screen_settings():
+    global selected_temp, selected_size, selected_type
+
+    screen.fill(BG)
+
+    header = font(30, True).render("Set boiled details", True, TEXT)
+    screen.blit(header, (WIDTH//2 - header.get_width()/2, 20))
+
+    y_offset = 100
+
+    # CARD: Temperature
+    card_rect = pygame.Rect(20, y_offset, WIDTH-40, 120)
+    draw_round_rect(screen, CARD, card_rect, 20)
+    card_title("Egg temperature", 35, y_offset+10)
+
+    temp1 = selectable_text("Fridge temperature", 40, y_offset+50, selected_temp == "Fridge temperature")
+    temp2 = selectable_text("Room temperature", 40, y_offset+80, selected_temp == "Room temperature")
+
+    y_offset += 150
+
+    # CARD: Size
+    card_rect2 = pygame.Rect(20, y_offset, WIDTH-40, 120)
+    draw_round_rect(screen, CARD, card_rect2, 20)
+    card_title("Egg size", 35, y_offset+10)
+
+    s1 = selectable_text("S", 40, y_offset+60, selected_size == "S")
+    s2 = selectable_text("M", 90, y_offset+60, selected_size == "M")
+    s3 = selectable_text("L", 140, y_offset+60, selected_size == "L")
+
+    y_offset += 150
+
+    # CARD: Type
+    card_rect3 = pygame.Rect(20, y_offset, WIDTH-40, 180)
+    draw_round_rect(screen, CARD, card_rect3, 20)
+    card_title("Egg boiled type", 35, y_offset+10)
+
+    t1 = selectable_text("Soft boiled", 40, y_offset+55, selected_type == "Soft boiled")
+    t2 = selectable_text("Medium boiled", 40, y_offset+85, selected_type == "Medium boiled")
+    t3 = selectable_text("Hard boiled", 40, y_offset+115, selected_type == "Hard boiled")
+
+    # NEXT Button
+    next_button.draw(screen)
+
+    # Events
+    for event in pygame.event.get():
+        if event.type == pygame.QUIT:
+            pygame.quit()
+            sys.exit()
+
+        if event.type == pygame.MOUSEBUTTONDOWN:
+            if temp1.collidepoint(event.pos):
+                selected_temp = "Fridge temperature"
+                if mouse_click_sound:
+                     SELECT_CHANNEL.play(mouse_click_sound)
+            if temp2.collidepoint(event.pos):
+                selected_temp = "Room temperature"
+                if mouse_click_sound:
+                    SELECT_CHANNEL.play(mouse_click_sound)
+
+            if s1.collidepoint(event.pos):
+                selected_size = "S"
+                if mouse_click_sound: SELECT_CHANNEL.play(mouse_click_sound)
+            if s2.collidepoint(event.pos):
+                selected_size = "M"
+                if mouse_click_sound: SELECT_CHANNEL.play(mouse_click_sound)
+            if s3.collidepoint(event.pos):
+                selected_size = "L"
+                if mouse_click_sound: SELECT_CHANNEL.play(mouse_click_sound)
+            if t1.collidepoint(event.pos):
+                selected_type = "Soft boiled"
+                if mouse_click_sound: SELECT_CHANNEL.play(mouse_click_sound)
+            if t2.collidepoint(event.pos):
+                selected_type = "Medium boiled"
+                if mouse_click_sound: SELECT_CHANNEL.play(mouse_click_sound)
+            if t3.collidepoint(event.pos):
+                selected_type = "Hard boiled"
+                if mouse_click_sound: SELECT_CHANNEL.play(mouse_click_sound)
+            next_button.handle(event)
+
+    pygame.display.update()
+    return
+
+# ---------------------------------------------------------
+# TIMER-VARIABLEN & LOGIK
+# ---------------------------------------------------------
+timer_running = False
+remaining_seconds = 0
+last_tick = pygame.time.get_ticks()  # Für Timer
+last_shown_seconds = None
+pulse_timer = 0  # für Puls-Animation der Zeitanzeige
+
+def berechne_zeit(selected_type, selected_size, selected_temp):
+    """Berechnet die Kochzeit in Sekunden basierend auf Auswahl."""
+    basiszeit = kochzeiten[selected_type][selected_size]  # Minuten
+    faktor = temp_faktoren[selected_temp]
+    gesamtzeit_minuten = basiszeit * faktor
+    return int(gesamtzeit_minuten * 60)  # Sekunden
+
+
+def format_time(sec):
+    m = sec // 60
+    s = sec % 60
+    return f"{m}:{s:02d}"
+
+def finish_timer():
+    """Wird beim Ablauf des Timers aufgerufen: stoppt Timer, spielt Sound und startet Konfetti."""
+    global timer_running, remaining_seconds, confetti_active
+    timer_running = False
+    remaining_seconds = 0
+
+    # Stopp Tick-Sound
+    if tick_sound:
+        tick_sound.stop()
+
+
+    # Done-Sound starten
+    if done_sound:
+        done_sound.stop()
+        done_sound.play()
+
+    spawn_confetti()
+
+# ---------------------------------------------------------
+# TIMER SCREEN FUNKTIONEN
+# ---------------------------------------------------------
+def stop_timer():
+    global timer_running
+    timer_running = False
+
+def go_to_settings():
+    global timer_running, remaining_seconds
+    timer_running = False
+    remaining_seconds = 0
+    if tick_sound:
+        tick_sound.stop()
+    go("settings")
+
+def toggle_timer():
+    global timer_running
+    timer_running = not timer_running
+
+    #Wenn Timer gestopped wird, Tick-Sound stoppen
+    if not timer_running:
+        if tick_sound:
+            TICK_CHANNEL.stop()
+
+# Timer-Screen Buttons (damit sie nebeneinander stehen)
+timer_button = Button("Start/Stop", (130, 590, 120, 50), lambda: toggle_timer())
+back_button = Button("Back", (270, 590, 120, 50), lambda: go_to_settings())
+
+# Timer Variablen für Animationen
+last_tick = pygame.time.get_ticks()
+last_shown_seconds = 0
+pulse_timer = 0
+
+def draw_timer_circle(center, radius, thickness, color):
+    pygame.draw.circle(screen, color, center, radius, thickness)
+
+def screen_timer():
+    global timer_running, remaining_seconds, last_tick, last_shown_seconds, pulse_timer
+
+    screen.fill(BG)
+
+    # initiale Zeit laden
+    if remaining_seconds == 0:
+        remaining_seconds = berechne_zeit(selected_type, selected_size, selected_temp)
+        last_shown_seconds = remaining_seconds
+
+    total_seconds = berechne_zeit(selected_type, selected_size, selected_temp)
+
+    # Fortschritt berechnen (0 → 1)
+    progress = 1 - (remaining_seconds / total_seconds)
+    progress = max(0, min(progress, 1))  # Clamp
+
+    # Timer läuft
+    if timer_running:
+        now = pygame.time.get_ticks()
+        if now - last_tick >= 1000:  # 1 Sekunde vergangen
+            remaining_seconds -= 1
+            last_tick = now
+            # Tick-Sound spielen
+            try:
+                if tick_sound:
+                    TICK_CHANNEL.play(tick_sound)
+            except Exception:
+                pass
+            # Puls starten
+            pulse_timer = 10  # Frames für Puls
+            if remaining_seconds <= 0:
+                finish_timer()
+                go("done")  # Wechsel zu Done-Screen
+
+    # Titel
+    title = font(30, True).render(selected_type, True, TEXT)
+    screen.blit(title, (WIDTH//2 - title.get_width()/2, 40))
+
+    # ---------------------------
+    # TIMER-KREIS + PROGRESS ARC
+    # ---------------------------
+
+    # 1. Grauer Hintergrundring
+    pygame.draw.circle(screen, (230, 230, 230), (WIDTH//2, 200), 120, 12)
+
+    # 2. Fortschrittsbogen (animiert)
+    end_angle = progress * 360
+    pygame.draw.arc(
+        screen,
+        PRIMARY,
+        (WIDTH//2 - 120, 80, 240, 240),
+        90 * (3.14/180),                # Start oben
+        (end_angle + 90) * (3.14/180),   # Ende progress-basiert
+        12
+    )
+
+    # Puls-Animation für Text
+    if pulse_timer > 0:
+        scale = 1.0 + 0.04 * (pulse_timer / 10.0)  # kleiner Puls
+        pulse_timer -= 1
+    else:
+        scale = 1.0
+
+    # Anzeige der aktuellen Zeit mittig im Kreis (mit Puls)
+    time_str = format_time(remaining_seconds)
+    base_font = font(int(38 * scale), True)
+    time_txt = base_font.render(time_str, True, TEXT)
+    screen.blit(time_txt, (WIDTH//2 - time_txt.get_width()/2, 200 - time_txt.get_height()/2))
+
+    # Info-Card
+    card_rect = pygame.Rect(20, 360, WIDTH-40, 140)
+    draw_round_rect(screen, CARD, card_rect, 20)
+
+    info1 = font(20).render("Boiling time: " + format_time(total_seconds), True, TEXT)
+    info2 = font(20).render("Water temperature: 100°C", True, TEXT)
+    screen.blit(info1, (40, 380))
+    screen.blit(info2, (40, 410))
+
+    # Hinweis
+    line1 = font(18).render("After cooking: cool eggs in ice water", True, LIGHT_TEXT)
+    line2 = font(18).render("and enjoy your perfect egg!  :D", True, LIGHT_TEXT)
+    screen.blit(line1, (WIDTH//2 - line1.get_width()/2, 530))
+    screen.blit(line2, (WIDTH//2 - line2.get_width()/2, 550))
+
+    # Timer-Buttons zeichnen
+    timer_button.draw(screen)
+    back_button.draw(screen)
+
+    # Event Loop für Buttons
+    for event in pygame.event.get():
+        if event.type == pygame.QUIT:
+            pygame.quit()
+            sys.exit()
+
+        timer_button.handle(event)
+        back_button.handle(event)
+
+    pygame.display.update()
+
+# ---------------------------------------------------------
+# SCREEN DONE FUNKTIONEN
+# ---------------------------------------------------------
+def screen_done():
+    global confetti_active, confetti
+
+    screen.fill(BG)
+
+    # Celebration message
+    if egg_img:
+        screen.blit(egg_img, (WIDTH//2 - egg_img.get_width()//2, 50))
+
+    message = font(36, True).render("Your eggs are ready", True, TEXT)
+    screen.blit(message, (WIDTH//2 - message.get_width()/2, 270))
+
+    message2 = font(36, True).render("Enjoy!", True, PRIMARY)
+    screen.blit(message2, (WIDTH//2 - message2.get_width()/2, 310))
+
+    # Info card
+    card_rect = pygame.Rect(20, 380, WIDTH-40, 150)
+    draw_round_rect(screen, CARD, card_rect, 20)
+
+    info1 = font(20, True).render("Type: " + selected_type, True, TEXT)
+    info2 = font(20, True).render("Size: " + selected_size, True, TEXT)
+    info3 = font(18).render("Cool in ice water immediately!", True, PRIMARY)
+    screen.blit(info1, (40, 400))
+    screen.blit(info2, (40, 440))
+    screen.blit(info3, (40, 490))
+
+    # Konfetti aktualisieren & zeichnen, solange aktiv
+    if confetti_active:
+        alive = []
+        for c in confetti:
+            c.update()
+            if c.life > 0 and -50 < c.x < WIDTH + 50 and -50 < c.y < HEIGHT + 50:
+                alive.append(c)
+            c.draw(screen)
+        confetti = alive
+        if not confetti:
+            confetti_active = False  # alle Partikel verbraucht
+
+    # Back to start button
+    done_button.draw(screen)
+
+    for event in pygame.event.get():
+        if event.type == pygame.QUIT:
+            pygame.quit()
+            sys.exit()
+        done_button.handle(event)
+
+    pygame.display.update()
+
+# ---------------------------------------------------------
+# BUTTONS DEFINIEREN
+# ---------------------------------------------------------
+start_button = Button("LET'S BOIL YOUR EGG!", (130, 540, 260, 60), lambda: go("settings"))
+next_button = Button("->", (230, 640, 60, 50), lambda: go("timer"))
+done_button = Button("Cook again", (130, 590, 260, 60), lambda: go("start"))
+
+# ---------------------------------------------------------
+# MAIN LOOP
+# ---------------------------------------------------------
+# kleiner Schutz: initialer Fade-Alpha (optional, nicht genutzt hier)
+fade_alpha = 0
+
+while True:
+    if current_screen == "start":
+        for event in pygame.event.get():
+            if event.type == pygame.QUIT:
+                pygame.quit()
+                sys.exit()
+            start_button.handle(event)
+
+        screen_start()
+
+    elif current_screen == "settings":
+        screen_settings()
+
+    elif current_screen == "timer":
+        screen_timer()
+
+    elif current_screen == "done":
+        screen_done()
+
+    pygame.display.update()
+    clock.tick(60)
